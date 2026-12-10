@@ -23,6 +23,9 @@ Luồng của từng tính năng nằm trong [tài liệu use case](docs/design/
 
 ## Chạy nhanh
 
+Người mới tải repo về nên đọc [Bắt đầu](docs/BAT_DAU.md) trước: cách tải APK dùng thử, lấy khóa Supabase, chạy app và gửi đóng góp.
+
+
 Cài Flutter có Dart tương thích với `^3.7.2`, rồi mở máy ảo Android hoặc nối điện thoại qua USB. Xem cách chọn thiết bị trong [hướng dẫn chạy app](docs/HUONG_DAN_CHAY_APP.md) và cách dựng backend trong [hướng dẫn setup](docs/SETUP_VI.md). [pubspec.yaml](pubspec.yaml#L8).
 
 ```powershell
