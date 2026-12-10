@@ -1,0 +1,34 @@
+# Cấu hình chưa được kiểm tra hoặc chạy bằng Supabase CLI.
+project_id = "shopflow-vn"
+
+[functions.create-payment]
+# Handler xác thực Bearer JWT qua Supabase Auth, kể cả JWT ký bằng khóa mới.
+verify_jwt = false
+
+[functions.retry-payment]
+verify_jwt = true
+
+[functions.vnpay-ipn]
+# VNPay gửi HMAC-SHA512, không gửi JWT.
+verify_jwt = false
+
+[functions.vnpay-return]
+# Trình duyệt quay lại từ VNPay không gửi JWT.
+verify_jwt = false
+
+[functions.vnpay-reconcile]
+# pg_cron gọi hàm này và không có JWT nào để gửi. Cửa của nó là header
+# x-reconcile-secret, so với RECONCILE_SECRET bằng phép so chống đo thời gian
+# trong chính index.ts. Thiếu dòng này thì gateway chặn trước khi tới hàm:
+# đã gặp thật ngày 25/11/2026, net._http_response trả 401
+# UNAUTHORIZED_NO_AUTH_HEADER cho cả bốn lượt cron đầu tiên.
+verify_jwt = false
+
+[auth]
+# Chỗ Supabase chuyển người dùng về sau khi xác nhận email, và chỗ rơi mặc định
+# khi một lượt đăng nhập lỗi. Trước 07/12 là mặc định http://localhost:3000 —
+# một địa chỉ không tồn tại trên điện thoại, nên bấm link xác nhận trong mail
+# xong là gặp trang "localhost từ chối kết nối" (dù việc xác nhận đã thành công).
+# Phải khớp kDeepLinkDangNhap trong social_buttons.dart và intent-filter Android.
+site_url = "vn.shopflow.app://login-callback"
+additional_redirect_urls = ["vn.shopflow.app://login-callback"]

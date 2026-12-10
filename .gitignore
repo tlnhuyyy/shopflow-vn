@@ -1,0 +1,72 @@
+# Environment variables
+.env
+*.env
+.env.*
+!.env.example
+
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+# Supabase CLI ghi trang thai tam o day, khong thuoc ma nguon
+supabase/.temp/
+
+# Khoa ky release - TUYET DOI khong commit. Giu tren may, khong day len GitHub.
+key.properties
+android/key.properties
+*.jks
+*.keystore
+
+# Bo chay migration tren PGlite (supabase/tests/pg) keo node_modules ve
+node_modules/
+package-lock.json
+
+# Anon key luu tren may de chay app - khong commit khoa Supabase
+scripts/.anon_key
+
+# APK da ky de gui di cai - file lon, khong commit
+dist/
+# Kho khoa cu do tao_apk.ps1 -TaoKhoMoi doi ten
+*.jks.cu-*

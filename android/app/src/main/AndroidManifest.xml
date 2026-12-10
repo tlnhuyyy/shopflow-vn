@@ -1,0 +1,76 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="ShopFlow VN"
+        tools:replace="android:label"
+        android:name="${applicationName}"
+        android:icon="@mipmap/bill">
+        
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:resizeableActivity="false"
+            android:taskAffinity=""
+            android:theme="@style/NormalTheme"
+
+
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            
+            <meta-data
+              android:name="io.flutter.embedding.android.NormalTheme"
+              android:resource="@style/NormalTheme"
+              />
+
+            <!-- PHẢI tắt bộ xử lý deep link mặc định của Flutter.
+                 Từ Flutter 3.27 mặc định này là BẬT, và tài liệu Flutter nói
+                 thẳng rằng nó làm hỏng các plugin deep link của bên thứ ba.
+                 supabase_flutter dùng app_links để bắt callback đăng nhập, nên
+                 để bật thì hai bộ xử lý cùng nhận một intent: Supabase đổi
+                 session, còn Flutter đồng thời cố điều hướng
+                 'vn.shopflow.app://login-callback' như một named route — mà
+                 app.dart không khai route nào như vậy.
+                 https://docs.flutter.dev/release/breaking-changes/deep-links-flag-change -->
+            <meta-data
+              android:name="flutter_deeplinking_enabled"
+              android:value="false"
+              />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+
+            <!-- Cửa về của đăng nhập Google.
+                 Sau khi người dùng đồng ý trên trình duyệt, Supabase chuyển về
+                 vn.shopflow.app://login-callback và Android mở lại app bằng
+                 intent-filter này. Thiếu nó thì trình duyệt báo không mở được
+                 đường dẫn, app không bao giờ nhận được session.
+
+                 Phải khớp CHÍNH XÁC với kDeepLinkDangNhap trong
+                 lib/features/authentication/screens/login/widgets/social_buttons.dart
+                 và với Redirect URLs trong Supabase. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="vn.shopflow.app" android:host="login-callback"/>
+            </intent-filter>
+        </activity>
+
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+    </application>
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT"/>
+            <data android:mimeType="text/plain"/>
+        </intent>
+    </queries>
+
+</manifest>

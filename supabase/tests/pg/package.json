@@ -1,0 +1,13 @@
+﻿{
+  "name": "shopflow-pg-harness",
+  "private": true,
+  "type": "module",
+  "description": "Chay that 4 migration len PostgreSQL (PGlite) de bat loi vang-khi-push.",
+  "scripts": {
+    "migrate": "node run_migrations.mjs ../../..",
+    "test": "node run_migrations.mjs ../../.. && node smoke.mjs ../../.. && node payment_security.mjs && node rls_security.mjs"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.0"
+  }
+}

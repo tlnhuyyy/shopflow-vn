@@ -1,0 +1,65 @@
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:online_shop/common/widgets/custom_shapes/containers/vertical_image.dart';
+import 'package:online_shop/features/shop/screens/search_screen/search_screen.dart';
+import 'package:online_shop/utils/constants/colors.dart';
+import 'package:online_shop/utils/constants/sizes.dart';
+import 'package:online_shop/utils/helpers/helper_function.dart';
+
+class TBrandSlider extends StatelessWidget {
+  const TBrandSlider({
+    super.key,
+    required this.dataList,
+    this.isIcon = false,
+    this.categoryName,
+  });
+
+  final List<Map<String, dynamic>> dataList;
+  final bool isIcon;
+  final String? categoryName;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = THelperFunction.isDarkMode(context);
+
+    if (dataList.isEmpty) {
+      return const Center(child: Text("Chưa có thương hiệu"));
+    }
+
+    return SizedBox(
+      height: 150,
+      child: ListView.builder(
+        scrollDirection: Axis.horizontal,
+        itemCount: dataList.length,
+        itemBuilder: (context, index) {
+          final item = dataList[index];
+          return Padding(
+            padding: const EdgeInsets.only(left: TSizes.defaultSpace),
+            child: Container(
+              decoration: BoxDecoration(
+                color: dark
+                    ? TColors.textWhite.withOpacity(0.15)
+                    : TColors.textWhite.withOpacity(0.55),
+                border: Border.all(
+                  color: dark
+                      ? Colors.white.withOpacity(0.2)
+                      : TColors.textWhite.withOpacity(0.55),
+                ),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: TVerticalImageText(
+                image: item['logo_url']?.toString() ?? '',
+                title: item['name']?.toString() ?? '',
+                isIcon: isIcon,
+                isNetworkImage: true,
+                onTap: () => Get.to(() => SearchScreen(
+                      initialBrand: item['name']?.toString(), initialCategory: categoryName,
+                    )),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}

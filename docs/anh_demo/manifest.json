@@ -1,0 +1,134 @@
+[
+  {
+    "sku": "DEMO-AO-001",
+    "tep": "DEMO-AO-001.jpg",
+    "byte": 147899,
+    "rong": 800,
+    "cao": 808,
+    "giayPhep": "CC BY 4.0",
+    "tacGia": "(khong ghi)",
+    "trangGoc": "https://commons.wikimedia.org/wiki/File:T-shirt_(AM_2002.94.1.1-1).jpg",
+    "tenCommons": "File:T-shirt (AM 2002.94.1.1-1).jpg"
+  },
+  {
+    "sku": "DEMO-AO-002",
+    "tep": "DEMO-AO-002.jpg",
+    "byte": 248988,
+    "rong": 800,
+    "cao": 534,
+    "giayPhep": "CC BY-SA 4.0",
+    "tacGia": "Modern Fellows",
+    "trangGoc": "https://commons.wikimedia.org/wiki/File:Button_down_dress_shirts_for_men.jpg",
+    "tenCommons": "File:Button down dress shirts for men.jpg"
+  },
+  {
+    "sku": "DEMO-QUAN-001",
+    "tep": "DEMO-QUAN-001.jpg",
+    "byte": 230554,
+    "rong": 800,
+    "cao": 993,
+    "giayPhep": "CC BY-SA 2.0",
+    "tacGia": "Dressed_for_summer.jpg: Ed Yourdon\nderivative work: Themightyquill (talk)",
+    "trangGoc": "https://commons.wikimedia.org/wiki/File:Trousers-colourisolated.jpg",
+    "tenCommons": "File:Trousers-colourisolated.jpg"
+  },
+  {
+    "sku": "DEMO-GIAY-001",
+    "tep": "DEMO-GIAY-001.jpg",
+    "byte": 179850,
+    "rong": 800,
+    "cao": 600,
+    "giayPhep": "CC BY-SA 4.0",
+    "tacGia": "Thomas Dahlstrøm Nielsen",
+    "trangGoc": "https://commons.wikimedia.org/wiki/File:ECCO_BIOM_running_shoe.jpg",
+    "tenCommons": "File:ECCO BIOM running shoe.jpg"
+  },
+  {
+    "sku": "DEMO-GIAY-002",
+    "tep": "DEMO-GIAY-002.jpg",
+    "byte": 158609,
+    "rong": 800,
+    "cao": 800,
+    "giayPhep": "CC BY-SA 4.0",
+    "tacGia": "Arun114",
+    "trangGoc": "https://commons.wikimedia.org/wiki/File:Loafer_shoes_for_men.jpg",
+    "tenCommons": "File:Loafer shoes for men.jpg"
+  },
+  {
+    "sku": "DEMO-DEP-001",
+    "tep": "DEMO-DEP-001.jpg",
+    "byte": 483590,
+    "rong": 800,
+    "cao": 1063,
+    "giayPhep": "CC BY-SA 4.0",
+    "tacGia": "3steph14",
+    "trangGoc": "https://commons.wikimedia.org/wiki/File:Slide_flip_flop_sandals.jpg",
+    "tenCommons": "File:Slide flip flop sandals.jpg"
+  },
+  {
+    "sku": "DEMO-TUI-001",
+    "tep": "DEMO-TUI-001.jpg",
+    "byte": 279955,
+    "rong": 800,
+    "cao": 1067,
+    "giayPhep": "CC BY-SA 4.0",
+    "tacGia": "Jacklee.",
+    "trangGoc": "https://commons.wikimedia.org/wiki/File:Canvas_tote_bag_from_Books_%26_Books,_Miami,_Florida,_USA_-_20130912.jpg",
+    "tenCommons": "File:Canvas tote bag from Books & Books, Miami, Florida, USA - 20130912.jpg"
+  },
+  {
+    "sku": "DEMO-VI-001",
+    "tep": "DEMO-VI-001.jpg",
+    "byte": 346249,
+    "rong": 800,
+    "cao": 672,
+    "giayPhep": "CC BY-SA 4.0",
+    "tacGia": "Kanbongma",
+    "trangGoc": "https://commons.wikimedia.org/wiki/File:Leather_wallets.jpg",
+    "tenCommons": "File:Leather wallets.jpg"
+  },
+  {
+    "sku": "DEMO-MU-001",
+    "tep": "DEMO-MU-001.jpg",
+    "byte": 272933,
+    "rong": 800,
+    "cao": 800,
+    "giayPhep": "CC BY-SA 4.0",
+    "tacGia": "Solomon203",
+    "trangGoc": "https://commons.wikimedia.org/wiki/File:JET_TV_black_baseball_cap_20150420.jpg",
+    "tenCommons": "File:JET TV black baseball cap 20150420.jpg"
+  },
+  {
+    "sku": "DEMO-BINH-001",
+    "tep": "DEMO-BINH-001.jpg",
+    "byte": 295064,
+    "rong": 800,
+    "cao": 800,
+    "giayPhep": "CC BY-SA 4.0",
+    "tacGia": "Migmoug",
+    "trangGoc": "https://commons.wikimedia.org/wiki/File:Thermos_closed_-_Thermos_ferm%C3%A9.JPG",
+    "tenCommons": "File:Thermos closed - Thermos fermé.JPG"
+  },
+  {
+    "sku": "DEMO-DEN-001",
+    "tep": "DEMO-DEN-001.jpg",
+    "byte": 188809,
+    "rong": 800,
+    "cao": 800,
+    "giayPhep": "CC BY-SA 4.0",
+    "tacGia": "LannyWay",
+    "trangGoc": "https://commons.wikimedia.org/wiki/File:Dekala_Arches%E2%84%A2_Smart_Lamp.jpg",
+    "tenCommons": "File:Dekala Arches™ Smart Lamp.jpg"
+  },
+  {
+    "sku": "DEMO-HOP-001",
+    "tep": "DEMO-HOP-001.jpg",
+    "byte": 137689,
+    "rong": 800,
+    "cao": 784,
+    "giayPhep": "CC BY 4.0",
+    "tacGia": "R. Henrik Nilsson",
+    "trangGoc": "https://commons.wikimedia.org/wiki/File:1960s_Norwegian_Panco_Plast_Fredrikstad_plastic_kitchen_storage_container_number_192_for_dry_goods_view_1.jpg",
+    "tenCommons": "File:1960s Norwegian Panco Plast Fredrikstad plastic kitchen storage container number 192 for dry goods view 1.jpg"
+  }
+]
