@@ -1,6 +1,6 @@
 # ERD và lược đồ quan hệ của ShopFlow VN
 
-ShopFlow VN dùng PostgreSQL trên Supabase. Schema `public` có 21 bảng và 43 hàm theo số liệu production ngày 11/12/2026, chia thành bốn nhóm từ tài khoản đến đối soát. Nhóm chọn mô hình quan hệ thay vì NoSQL vì đơn, dòng hàng, tồn kho và lượt mã giảm giá cần khóa ngoại, ràng buộc và giao dịch để cập nhật nhất quán. Lược đồ bên dưới đối chiếu migration `0001` đến `0031`.
+ShopFlow VN dùng PostgreSQL trên Supabase. Schema `public` có 21 bảng và 43 hàm theo số liệu production ngày 11/12/2026, chia thành bốn nhóm từ tài khoản đến đối soát. Nhóm chọn mô hình quan hệ thay vì NoSQL vì đơn, dòng hàng, tồn kho và lượt mã giảm giá cần khóa ngoại, ràng buộc và giao dịch để cập nhật nhất quán. Lược đồ bên dưới đối chiếu migration `0001` đến `0032`.
 
 ## Sơ đồ ERD
 
@@ -542,7 +542,7 @@ View `shipping_provinces` nhóm `shipping_areas` theo `province_code`, lấy `mi
 
 ## Bảo mật dữ liệu
 
-Cả 21 bảng đều bật Row Level Security (RLS) trong migration. Truy cập qua PostgREST cần đồng thời quyền `grant` và policy thỏa điều kiện. Ở tầng ứng dụng, `RoleGate` trong [admin_shell.dart](../../lib/features/admin/admin_shell.dart) phân luồng giao diện khách hoặc quản trị theo `profiles.role`; ở tầng cơ sở dữ liệu, các policy và RPC quản trị kiểm lại vai trò qua `is_admin()` hoặc truy vấn trực tiếp bảng `profiles`. Publication `supabase_realtime` trên production ngày 11/12/2026 chưa thêm bảng nào, nên ứng dụng dù có đăng ký kênh Realtime vẫn cập nhật dữ liệu bằng đọc lại và polling qua PostgREST (tuân theo RLS).
+Cả 21 bảng đều bật Row Level Security (RLS) trong migration. Truy cập qua PostgREST cần đồng thời quyền `grant` và policy thỏa điều kiện. Ở tầng ứng dụng, `RoleGate` trong [admin_shell.dart](../../lib/features/admin/admin_shell.dart) phân luồng giao diện khách hoặc quản trị theo `profiles.role`; ở tầng cơ sở dữ liệu, các policy và RPC quản trị kiểm lại vai trò qua `is_admin()` hoặc truy vấn trực tiếp bảng `profiles`. Migration `0032` thêm `orders` và `order_status_history` vào publication `supabase_realtime`. Sự kiện Realtime cũng đi qua RLS nên khách chỉ nhận thay đổi của đơn mình; app vẫn giữ đọc lại và polling qua PostgREST làm đường dự phòng.
 
 | Bảng | Policy | Phạm vi bảo vệ |
 |---|---|---|
@@ -614,3 +614,4 @@ Xem luồng ghi dữ liệu ở [Thanh toán](THANH_TOAN.md) và các thao tác 
 | [0029](../../supabase/migrations/20261211000029_hai_ma_va_thanh_toan_lai.sql) | Thêm `orders.ship_coupon_code`, hỗ trợ 2 mã mỗi đơn ở các RPC checkout/chốt/nhả mã, thêm `mark_querydr_unreachable` |
 | [0030](../../supabase/migrations/20261211000030_sua_sau_review.sql) | Gắn cờ tra soát nếu cùng `txn_ref` thu lần hai, thống nhất thứ tự khóa mã, bổ sung chỉ mục giữ lượt và giới hạn 3 lần mở khóa do QUERYDR không phản hồi |
 | [0031](../../supabase/migrations/20261211000031_admin_ma_giam_gia_va_tra_soat.sql) | Thêm các RPC quản trị `admin_list_coupons`, `admin_upsert_coupon`, `admin_set_coupon_active`, `admin_review_queue`, `admin_resolve_review` |
+| [0032](../../supabase/migrations/20261212000032_bat_realtime_don_hang.sql) | Thêm `orders` và `order_status_history` vào publication `supabase_realtime` để app nhận trạng thái đơn tức thời |

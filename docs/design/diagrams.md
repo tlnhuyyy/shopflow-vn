@@ -39,7 +39,7 @@ flowchart TB
         Auth["Supabase Auth<br/>(Đăng ký, đăng nhập, cấp JWT, deep link)"]
         PG[("PostgreSQL<br/>21 bảng public có RLS và 43 hàm")]
         Storage["Supabase Storage<br/>(Bucket product-images, avatars)"]
-        RT["Supabase Realtime<br/>Publication production chưa có bảng"]
+        RT["Supabase Realtime<br/>Publication có orders, order_status_history"]
 
         subgraph Edge["Supabase Edge Functions (Deno)"]
             EFCreate["create-payment"]
@@ -94,7 +94,7 @@ flowchart TB
 
 - Flutter lấy `SUPABASE_URL` và `SUPABASE_ANON_KEY` từ `--dart-define`. PostgreSQL dùng GRANT và RLS để giới hạn quyền đọc và ghi. Khách ghi giỏ hàng, yêu thích và các trường hồ sơ được cấp quyền, quản lý địa chỉ qua RPC địa chỉ. Luồng tạo đơn, thanh toán, hủy đơn và gửi đánh giá dùng RPC. [env_config.dart](../../lib/utils/constants/env_config.dart), [migration 0001](../../supabase/migrations/20261123000001_init_shopflow_vn.sql), [migration 0003](../../supabase/migrations/20261123000003_support_schema.sql)
 - Edge Functions đọc `VNP_HASH_SECRET`, `SUPABASE_SERVICE_ROLE_KEY` và `RECONCILE_SECRET` từ biến môi trường. Cron đọc `reconcile_secret` từ Vault để gọi `vnpay-reconcile`. [payment-start.ts](../../supabase/functions/_shared/payment-start.ts), [vnpay-reconcile/index.ts](../../supabase/functions/vnpay-reconcile/index.ts), [migration 0016](../../supabase/migrations/20261130000016_don_cum_cron.sql)
-- WebView dùng Return URL để quay lại ứng dụng. Backend kiểm chữ ký và dữ liệu IPN hoặc QUERYDR trước khi gọi `confirm_payment`. Publication `supabase_realtime` trên production chưa có bảng theo số liệu ngày 11/12/2026. App có đăng ký kênh nhưng hiện cập nhật trạng thái bằng đọc lại và polling. [Luồng thanh toán](USE_CASE.md#4-đặt-hàng-và-thanh-toán)
+- WebView dùng Return URL để quay lại ứng dụng. Backend kiểm chữ ký và dữ liệu IPN hoặc QUERYDR trước khi gọi `confirm_payment`. Từ migration `0032` (12/12/2026), publication `supabase_realtime` có hai bảng `orders` và `order_status_history`, nên app nhận thay đổi trạng thái qua kênh Realtime; polling vẫn giữ làm đường dự phòng. [Luồng thanh toán](USE_CASE.md#4-đặt-hàng-và-thanh-toán)
 
 ### Sơ đồ triển khai (Deployment View)
 
@@ -109,7 +109,7 @@ flowchart LR
         Gateway["API Gateway qua HTTPS"]
         GoTrue["Supabase Auth"]
         PostgREST["PostgREST"]
-        Realtime["Realtime (đăng ký kênh, publication chưa có bảng)"]
+        Realtime["Realtime (orders, order_status_history)"]
         StorageSvc["Storage API<br/>(product-images, avatars)"]
         DenoEdge["Deno Edge Runtime<br/>(5 functions)"]
         DBNode[("PostgreSQL<br/>pg_cron, pg_net, pg_trgm, unaccent, Vault")]
@@ -277,7 +277,7 @@ sequenceDiagram
         PayFn->>PayFn: Ký URL PAY bằng HMAC-SHA512 (vnp_Amount = amount_vnd * 100)
         PayFn-->>App: order_id, order_code, total_vnd, payment_url
         App->>RT: Đăng ký kênh cho dòng orders, đợi tối đa 5 giây
-        Note over App,RT: Publication production chưa có bảng, app đọc lại qua PostgREST
+        Note over App,RT: Từ migration 0032, kênh phát sự kiện, app vẫn đọc lại qua PostgREST để dự phòng
         App->>WV: Mở payment_url trên WebView
         K->>WV: Thực hiện thanh toán trên VNPay sandbox
         WV->>VP: Gửi thông tin thanh toán

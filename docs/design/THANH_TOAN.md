@@ -78,7 +78,7 @@ sequenceDiagram
     Start->>Start: Ký URL PAY bằng HMAC-SHA512
     Start-->>App: Trả payment_url và thông tin đơn
     App->>RT: Đăng ký kênh UPDATE trên bảng orders (chờ tối đa 5 giây)
-    Note over App,RT: Publication supabase_realtime trên production chưa có bảng nên kênh không phát sự kiện
+    Note over App,RT: Từ migration 0032, kênh phát sự kiện khi orders đổi trạng thái
     App->>WV: Mở URL PAY
     C->>WV: Nhập thông tin thanh toán
     WV->>VP: Gửi yêu cầu thanh toán
@@ -109,7 +109,7 @@ sequenceDiagram
     App-->>C: Hiển thị xác nhận hoặc tiếp tục chờ
 ```
 
-Hai nhánh IPN và Return chạy độc lập; `vnpay-return` chỉ trả trang HTML khi URL được mở trực tiếp ngoài WebView và không ghi cơ sở dữ liệu. Trước khi mở WebView, `OrderSuccessfulScreen` đăng ký kênh Supabase Realtime trên bảng `orders` (chờ xác nhận đăng ký tối đa 5 giây); màn chi tiết đơn `OrderItemDetailScreen` cũng đăng ký kênh trên `orders` và `order_status_history`. Tuy nhiên, theo truy vấn production ngày 11/12/2026, publication `supabase_realtime` chưa có bảng nào nên ứng dụng hiện không nhận được sự kiện Realtime; trạng thái được cập nhật nhờ đọc lại `orders` (và lần thử `payments` mới nhất nếu đơn còn `pending_payment`) ngay khi WebView đóng, kết hợp polling mỗi 10 giây trong tối đa 5 phút ở màn kết quả thanh toán và mỗi 15 giây ở màn chi tiết đơn. Xem [payment_gateway.dart](../../lib/utils/http/payments/payment_gateway.dart), [order_successful.dart](../../lib/features/shop/screens/order_successful_screen/order_successful.dart), [ordered_item_detail.dart](../../lib/features/shop/screens/orders/ordered_item_detail.dart/ordered_item_detail.dart) và [vnpay-return/index.ts](../../supabase/functions/vnpay-return/index.ts).
+Hai nhánh IPN và Return chạy độc lập; `vnpay-return` chỉ trả trang HTML khi URL được mở trực tiếp ngoài WebView và không ghi cơ sở dữ liệu. Trước khi mở WebView, `OrderSuccessfulScreen` đăng ký kênh Supabase Realtime trên bảng `orders` (chờ xác nhận đăng ký tối đa 5 giây); màn chi tiết đơn `OrderItemDetailScreen` cũng đăng ký kênh trên `orders` và `order_status_history`. Từ migration `0032` (12/12/2026), publication `supabase_realtime` có hai bảng này nên app nhận sự kiện Realtime khi IPN đổi trạng thái đơn. Để phòng mất kết nối, app vẫn đọc lại `orders` (và lần thử `payments` mới nhất nếu đơn còn `pending_payment`) ngay khi WebView đóng, kết hợp polling mỗi 10 giây trong tối đa 5 phút ở màn kết quả thanh toán và mỗi 15 giây ở màn chi tiết đơn. Xem [payment_gateway.dart](../../lib/utils/http/payments/payment_gateway.dart), [order_successful.dart](../../lib/features/shop/screens/order_successful_screen/order_successful.dart), [ordered_item_detail.dart](../../lib/features/shop/screens/orders/ordered_item_detail.dart/ordered_item_detail.dart) và [vnpay-return/index.ts](../../supabase/functions/vnpay-return/index.ts).
 
 ## 5. Xử lý IPN
 

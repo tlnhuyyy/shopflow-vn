@@ -123,7 +123,7 @@ Có thể dùng `--dart-define-from-file` với file JSON nằm trong `.gitignor
 1. Đăng ký, xác nhận email rồi đăng nhập.
 2. Tìm nước hoa Mykonos, mở chi tiết và thử lọc theo danh mục hoặc thương hiệu. `ao thun` và `Áo thun` là ví dụ tìm không dấu từ dữ liệu demo cũ. Phạm vi lọc giá và tìm không dấu được ghi ở [UC2](design/USE_CASE.md#2-duyệt-tìm-kiếm-và-lọc-sản-phẩm).
 3. Thêm vào giỏ, đổi số lượng và thử mã giảm giá.
-4. Đặt COD, dùng admin xác nhận và chuyển `packing`, `shipping`, `delivered`. Mở máy khách để kiểm trạng thái. Realtime phụ thuộc publication, app có thể đọc lại từ DB.
+4. Đặt COD, dùng admin xác nhận và chuyển `packing`, `shipping`, `delivered`. Mở máy khách để kiểm trạng thái. Nếu tự dựng Supabase, chạy đủ migration (có `0032`) để bật Realtime; thiếu nó app vẫn cập nhật bằng polling.
 5. Đặt VNPay và trả bằng thẻ sandbox. Sau khi IPN được xử lý, đơn thành công đủ hàng chuyển sang `confirmed`.
 6. Thử đóng WebView trước khi trả tiền. Kiểm đơn ở `pending_payment`. Khi hết hạn 30 phút và chưa thu tiền, cron hủy đơn.
 

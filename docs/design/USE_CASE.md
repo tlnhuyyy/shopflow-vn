@@ -468,7 +468,7 @@ Khách chọn địa chỉ giao hàng, nhập tối đa 2 mã khuyến mãi (1 m
 9. Khách thực hiện thanh toán trên trang VNPay sandbox:
    - VNPay gửi GET đến `vnpay-ipn`. Edge Function kiểm chữ ký HMAC-SHA512, `vnp_TmnCode` và định dạng `vnp_TxnRef` trước khi gọi `confirm_payment` bằng `service_role`. Với giao dịch mới có `vnp_ResponseCode = '00'`, `vnp_TransactionStatus = '00'` và số tiền khớp cả đơn lẫn lần thử, hàm ghi `payments.status = 'success'`. Nếu đơn chưa bị hủy, chưa cấp kho, chưa ghi nhận đã thu tiền, đồng thời chốt được lượt mã và đủ kho, hàm đặt `stock_allocated = true`, chuyển đơn sang `confirmed` / `paid` và ghi lịch sử. IPN trả `RspCode = '00'` cho kết quả `ok`.
    - Khi điều hướng chính khớp origin và path của URL Return, `_VnpayWebView` chặn điều hướng và đóng WebView. Nếu URL Return được mở trực tiếp bằng trình duyệt, `vnpay-return` trả trang HTML. Trạng thái thu tiền do backend ghi nhận.
-10. Sau khi WebView đóng, `OrderSuccessfulScreen` đọc ngay `orders` và chỉ đọc trạng thái lần thử `payments` mới nhất nếu đơn VNPay còn `pending_payment`. Màn hình polling mỗi 10 giây, tối đa 5 phút, và dừng sớm nếu đơn đã thu tiền, đã hủy hoặc có cờ tra soát. Theo số liệu ngày 11/12/2026, publication `supabase_realtime` trên production không có bảng nào. App hiện cập nhật bằng đọc lại và polling.
+10. Sau khi WebView đóng, `OrderSuccessfulScreen` đọc ngay `orders` và chỉ đọc trạng thái lần thử `payments` mới nhất nếu đơn VNPay còn `pending_payment`. Màn hình polling mỗi 10 giây, tối đa 5 phút, và dừng sớm nếu đơn đã thu tiền, đã hủy hoặc có cờ tra soát. Từ migration `0032`, bảng `orders` nằm trong publication `supabase_realtime` nên màn hình nhận trạng thái mới qua Realtime; polling là đường dự phòng.
 
 ### Luồng thay thế và ngoại lệ
 1. Báo giá thay đổi ngay trước lúc đặt: ở bước 3, nếu kết quả `quote_checkout` mới khác số đang hiện trên màn hình, ứng dụng cập nhật lại bảng tiền và yêu cầu khách xem lại rồi bấm xác nhận lần nữa.
@@ -560,7 +560,7 @@ sequenceDiagram
         EF->>EF: Ký URL PAY bằng HMAC-SHA512
         EF-->>UI: payment_url và thông tin đơn
         UI->>RT: Đăng ký kênh cho dòng orders và đợi tối đa 5 giây
-        Note over UI,RT: Publication production chưa có bảng, app cập nhật bằng đọc lại và polling
+        Note over UI,RT: Từ migration 0032, kênh phát sự kiện, polling là đường dự phòng
         UI->>WV: Mở payment_url
         K->>WV: Thực hiện thanh toán trên VNPay sandbox
         WV->>VP: Gửi giao dịch
@@ -621,7 +621,7 @@ Khách theo dõi đơn, tự hủy đơn đủ điều kiện và gửi đánh g
 - RPC quản trị kiểm tra quyền trong PostgreSQL. Nhóm tài khoản, mã giảm giá và tra soát gọi `is_admin()`. Các RPC `confirm_cod_order`, `advance_order_status` và `resolve_paid_out_of_stock` kiểm tra vai trò trực tiếp trong `profiles`.
 
 ### Luồng chính
-1. `OrderScreen` có bảy tab lọc gồm Tất cả, Chờ thanh toán, Chờ giao hàng, Đang giao, Đã giao, Đã hủy và Đã trả tiền, thiếu hàng. Chạm vào đơn để mở `OrderItemDetailScreen`, tải `orders` kèm `order_items` và `order_status_history`. Màn chi tiết đăng ký Realtime cho `orders` và `order_status_history`. Do publication production chưa có bảng, màn hình cập nhật bằng đọc lại và polling mỗi 15 giây.
+1. `OrderScreen` có bảy tab lọc gồm Tất cả, Chờ thanh toán, Chờ giao hàng, Đang giao, Đã giao, Đã hủy và Đã trả tiền, thiếu hàng. Chạm vào đơn để mở `OrderItemDetailScreen`, tải `orders` kèm `order_items` và `order_status_history`. Màn chi tiết đăng ký Realtime cho `orders` và `order_status_history`. Hai bảng này nằm trong publication `supabase_realtime` từ migration `0032`, nên màn hình cập nhật ngay khi admin đổi trạng thái; polling mỗi 15 giây là đường dự phòng.
 2. `AdminDashboardScreen` hiển thị số đơn hôm nay, tổng tiền của các đơn `paid`, tổng số đơn, số đơn có cờ tra soát và thống kê theo trạng thái. Các số liệu được tính trên tập đơn do màn hình tải.
 3. Quản trị viên chuyển sang tab Đơn hàng (`AdminOrdersScreen`), lọc đơn theo trạng thái (đơn có `requires_manual_review = true` được đẩy lên đầu).
 4. Với đơn COD đang ở `pending_payment` và còn hạn `expires_at`, quản trị viên bấm "Xác nhận đơn COD" gọi RPC `confirm_cod_order`: hàm kiểm quyền admin, chốt lượt mã giảm giá, trừ tồn kho (`stock_allocated = true`), chuyển `orders.status` sang `confirmed` (giữ `payment_status = 'unpaid'`) và ghi lịch sử.
@@ -700,8 +700,8 @@ sequenceDiagram
     KUI->>DB: SELECT orders, order_items, order_status_history
     DB-->>KUI: Thông tin đơn và timeline
     KUI->>RT: Đăng ký thay đổi của orders và order_status_history
-    Note over KUI,RT: Publication production chưa có bảng
-    KUI->>DB: Polling chi tiết đơn mỗi 15 giây
+    Note over KUI,RT: Từ migration 0032, kênh phát sự kiện khi đơn đổi
+    KUI->>DB: Polling dự phòng mỗi 15 giây
 
     alt Khách tự hủy đơn chưa thu tiền
         K->>KUI: Bấm Huỷ đơn và xác nhận
