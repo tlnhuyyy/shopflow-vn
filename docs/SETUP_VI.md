@@ -129,7 +129,7 @@ Có thể dùng `--dart-define-from-file` với file JSON nằm trong `.gitignor
 
 ## 8. Các điểm kỹ thuật khi demo
 
-- VNPay mở bằng WebView. Khi nhóm khảo sát phương án khác, phát hành thử MoMo App-In-App cần tài khoản M4B và app MoMo trên thiết bị. ZaloPay Sandbox dùng AppID 2554 công khai và thiết bị thật đã định danh. Stripe chưa hỗ trợ tài khoản doanh nghiệp Việt Nam ở mốc khảo sát. Đây là ghi chú khảo sát cũ; sơ đồ mục 6 ghi hai phương thức app đang dùng. [Sơ đồ](design/diagrams.md#6-phương-thức-thanh-toán).
+- VNPay mở bằng WebView. Khi nhóm khảo sát phương án khác, phát hành thử MoMo App-In-App cần tài khoản M4B và app MoMo trên thiết bị. ZaloPay Sandbox dùng AppID 2554 công khai và thiết bị thật đã định danh. Stripe chưa hỗ trợ tài khoản doanh nghiệp Việt Nam ở mốc khảo sát. Đây là ghi chú khảo sát cũ; tài liệu thanh toán ghi hai phương thức app đang dùng. [Thanh toán](design/THANH_TOAN.md).
 - IPN xác minh HMAC-SHA512. QUERYDR có thể đối soát khi IPN chưa cho kết quả. `vnp_ReturnUrl` hiển thị kết quả và app đọc DB để cập nhật màn hình. [Luồng thanh toán](design/THANH_TOAN.md).
 - Khóa VNPay ở Edge Function secrets. Migration 0002 xóa `payment_credentials` của PayHere và SDK PayHere đã được bỏ khỏi `pubspec.yaml`.
 - `payments.txn_ref` là UNIQUE. `orders.stock_allocated` bảo đảm mỗi đơn chỉ cấp kho một lần. IPN đã ghi nhận trả kết quả `already_processed`, tương ứng `RspCode=02`. [Bảng mã IPN](../supabase/functions/_shared/ipn-results.ts).

@@ -1,297 +1,237 @@
-# Thanh toán và đối soát VNPay của ShopFlow VN
+# Thanh toán và đối soát của ShopFlow VN
 
-Tài liệu dựa trên mã nguồn ngày 27/11/2026 và các migration liên quan đến thanh toán, gồm phần cập nhật lịch chạy ở 0016 và chức năng khách tự hủy đơn ở 0022. Các Edge Function là `create-payment`, `retry-payment`, `vnpay-ipn`, `vnpay-return` và `vnpay-reconcile`. Ứng dụng gọi `create-payment` khi đặt đơn.
+## 1. Tóm tắt
 
-Phần tạo yêu cầu, ký, nhận kết quả và đối soát nằm trong [create-payment](../../supabase/functions/create-payment/index.ts), [payment-start.ts](../../supabase/functions/_shared/payment-start.ts), [vnpay.ts](../../supabase/functions/_shared/vnpay.ts), [IPN](../../supabase/functions/vnpay-ipn/index.ts), [Return](../../supabase/functions/vnpay-return/index.ts), [reconcile.ts](../../supabase/functions/_shared/reconcile.ts) và [ipn-results.ts](../../supabase/functions/_shared/ipn-results.ts). Xem cấu trúc dữ liệu và các màn hình gọi RPC ở [ERD](ERD.md) và [Use case](USE_CASE.md).
+ShopFlow VN hỗ trợ COD (thanh toán khi nhận hàng) và VNPay sandbox (thanh toán qua cổng VNPay trong môi trường thử nghiệm). App gửi yêu cầu và đọc trạng thái từ PostgreSQL. Với VNPay, chỉ IPN hoặc phản hồi QUERYDR đã kiểm chữ ký và đối chiếu giao dịch mới được dùng để ghi kết quả. Với COD, PostgreSQL ghi đã thu tiền khi admin xác nhận đơn đã giao.
 
-## Giao dịch VNPay sandbox ngày 29/11/2026
+## 2. Sơ đồ tổng quan
 
-Số liệu lấy từ backend production vào ngày 29–30/11/2026. Giao dịch dùng môi trường sandbox của VNPay.
+```mermaid
+flowchart LR
+    App["App Flutter"]
+    Start["Edge: create-payment / retry-payment"]
+    DB["PostgreSQL trên Supabase"]
+    VP["VNPay sandbox"]
+    Bank["Ngân hàng"]
+    IPN["Edge: vnpay-ipn"]
+    Return["Edge: vnpay-return"]
+    Worker["Edge: vnpay-reconcile"]
+    Admin["Giao diện quản trị"]
 
-| Dữ kiện | Giá trị |
-|---|---|
-| Đơn đầu tiên thanh toán VNPay sandbox thành công | `DH26112900006` |
-| Số tiền | 229.000 VND |
-| `txn_ref` | `VP6` |
-| `vnp_TransactionNo` | `15752868` |
-| Ngân hàng | `NCB` |
-| `paid_at` | 2026-11-29 11:11:39 UTC, tương ứng 18:11:39 GMT+7 |
-| `raw_response` | Lần đầu trường này có dữ liệu trong dự án |
-| Lịch sử xác nhận | `pending_payment → confirmed`, ghi chú `IPN VNPay xac nhan thanh cong`, `changed_by=NULL` |
-| Hoàn tất use case 5 | Admin chuyển đơn trên trình giả lập Android: packing 21:59:54 → shipping 22:00:16 → delivered 22:00:33 → completed 22:00:48 GMT+7 cùng ngày |
+    App -->|"Đặt hàng hoặc thanh toán lại"| Start
+    Start -->|"Tạo đơn hoặc lần thử"| DB
+    Start -->|"Trả đơn COD hoặc URL PAY đã ký"| App
+    App -->|"Mở WebView với URL PAY"| VP
+    VP <-->|"Giao dịch thanh toán"| Bank
+    VP -->|"IPN có chữ ký"| IPN
+    IPN -->|"Ghi kết quả đã xác minh"| DB
+    VP -->|"Chuyển hướng trình duyệt"| Return
+    Return -->|"Trang thông báo kết quả"| App
+    Worker <-->|"Tra cứu QUERYDR đã ký"| VP
+    Worker -->|"Áp kết quả đã xác minh"| DB
+    Admin -->|"Xác nhận và giao đơn COD"| DB
+    App -->|"Đọc lại và polling trạng thái đơn"| DB
+```
 
-Đơn được tạo lúc 18:10:46 GMT+7 ở trạng thái `pending_payment`, với ghi chú `Khach dat don`. Bốn bước quản trị ghi ID người thao tác. [Lịch sử đơn](USE_CASE.md#5-quản-lý-trạng-thái-đơn).
+Cả hai phương thức đều gọi `create-payment` để tạo đơn. Sau khi xác thực JWT qua Supabase Auth, Edge gọi `place_order` bằng chính JWT của khách. Hàm `prepare_checkout` khóa và đọc các dòng giỏ có `selected = true`, lấy đơn giá theo thứ tự ưu tiên giá biến thể, giá khuyến mãi rồi giá niêm yết, sau đó tính phí giao hàng và tiền giảm. Mỗi đơn nhận tối đa hai mã: một mã giảm tiền hàng ở `orders.coupon_code` và một mã freeship ở `orders.ship_coupon_code`. Giao dịch ghi `orders`, `order_items` và `order_status_history`, rồi xóa đúng các món đã đặt khỏi `cart_items`. Xem [create-payment/index.ts](../../supabase/functions/create-payment/index.ts) và [20261211000029_hai_ma_va_thanh_toan_lai.sql](../../supabase/migrations/20261211000029_hai_ma_va_thanh_toan_lai.sql).
 
-Các số liệu trên ghi lại một lượt đặt đơn, xác nhận IPN và xử lý đơn của quản trị viên.
+## 3. COD
 
-## Luồng thanh toán thành công
+```mermaid
+flowchart TD
+    A["Khách đặt đơn với method = cod"] --> B["create-payment trả mã đơn và payment_url = null"]
+    B --> C["Đơn pending_payment, thanh toán unpaid"]
+    C --> D["Admin gọi confirm_cod_order"]
+    D --> E["Kiểm hạn đơn, chốt mã giảm giá và cấp kho"]
+    E --> F["Đơn confirmed, thanh toán vẫn unpaid"]
+    F --> G["Admin chuyển packing rồi shipping"]
+    G --> H["Admin xác nhận delivered, thanh toán chuyển paid"]
+    H --> I["Admin chuyển completed"]
+```
 
-Luồng thành công áp dụng khi giỏ, địa chỉ và coupon hợp lệ, kho đủ tại lúc cấp hàng, đơn còn hiệu lực và chưa thu tiền. Trong migration 0003, `place_order` gọi `prepare_checkout`. Edge Function dùng JWT của khách để `auth.uid()` là chủ đơn. Các RPC thanh toán nội bộ dùng `service_role`.
+`confirm_cod_order` tự kiểm vai trò admin, chốt lượt mã giảm giá và cấp kho trong cùng giao dịch; nếu thiếu tồn kho thì toàn bộ giao dịch hoàn tác. Các bước chuyển tiếp theo đi qua `advance_order_status` và đều ghi vào `order_status_history`. Đơn COD không tạo bản ghi trong `payments` mà lưu tình trạng thu tiền trực tiếp trên `orders.payment_status`. Xem [20261123000001_init_shopflow_vn.sql](../../supabase/migrations/20261123000001_init_shopflow_vn.sql) và [admin_orders.dart](../../lib/features/shop/screens/orders/admin_orders.dart).
+
+## 4. VNPay thành công
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor K as Khách
-    participant App as App Flutter
-    participant EF as create-payment
-    participant DB as PostgreSQL
-    participant RT as Supabase Realtime
-    participant WV as WebView VNPay
-    participant VP as Hệ thống VNPay
-    participant IPN as vnpay-ipn
-    K->>App: Xác nhận báo giá và chọn VNPay
-    App->>EF: POST address_id, method, coupon_code, note và JWT
-    EF->>EF: Xác thực JWT và cấu hình VNPay
-    EF->>DB: place_order bằng JWT người dùng
-    DB->>DB: prepare_checkout tính giá, ship, coupon; kiểm giỏ và kho
-    DB->>DB: Ghi orders, order_items, lịch sử; xóa dòng giỏ đã đặt
-    Note over DB: pending_payment / unpaid; chưa trừ kho
-    DB-->>EF: order_id, order_code, total_vnd
-    EF->>DB: create_payment_attempt bằng service_role
-    DB-->>EF: txn_ref, amount_vnd, created_at
-    EF->>DB: Đọc lại chủ đơn, trạng thái, expires_at
-    EF->>EF: Ký URL PAY bằng HMAC-SHA512
-    Note over EF: vnp_Amount = amount_vnd x 100; vnp_CreateDate từ payments.created_at
-    EF-->>App: payment_url và mã đơn
-    App->>RT: Subscribe orders của đơn
-    Note over App,RT: Đợi subscribed tối đa 5 giây, sau đó vẫn mở WebView
-    App->>WV: Mở payment_url HTTPS
-    K->>WV: Thực hiện thanh toán trên cổng
-    WV->>VP: Xác nhận giao dịch
-    VP->>IPN: GET callback với vnp_SecureHash
-    IPN->>IPN: Kiểm HMAC-SHA512, terminal, txn_ref và định dạng tiền
-    IPN->>DB: confirm_payment
-    DB->>DB: Khóa orders trước payments; kiểm idempotency
-    DB->>DB: Kiểm hai mã 00, số tiền khớp đơn và lần thử
-    DB->>DB: payments=success; chốt coupon; cấp kho đúng một lần
-    DB->>DB: orders.payment_status=paid, status=confirmed; ghi lịch sử
-    DB-->>IPN: ok
-    IPN-->>VP: HTTP 200, RspCode 00
-    DB-->>RT: UPDATE orders nếu publication được bật
-    RT-->>App: Thông báo thay đổi
-    App->>DB: SELECT lại trạng thái thật
-    DB-->>App: confirmed / paid
-    App-->>K: Đặt hàng thành công
-```
+    actor C as "Khách"
+    participant App as "App Flutter"
+    participant Start as "create-payment"
+    participant DB as "PostgreSQL"
+    participant RT as "Supabase Realtime"
+    participant WV as "WebView"
+    participant VP as "VNPay"
+    participant B as "Ngân hàng"
+    participant IPN as "vnpay-ipn"
+    participant Ret as "vnpay-return"
 
-Ứng dụng gửi định danh và lựa chọn của khách. Backend lấy giá theo thứ tự `product_variations.price_vnd`, `products.sale_price_vnd`, `products.price_vnd`, tra vùng chuẩn và phí trong `shipping_fees`, rồi tính giảm giá từ `coupons`. Bước báo giá chỉ đọc tồn kho. Khi xác nhận tiền, `adjust_order_stock` khóa dòng để kiểm tra và trừ kho, còn `orders.stock_allocated` ngăn trừ lần nữa.
-
-Các kết quả dưới đây do hàm `confirm_payment` xử lý. [Migration 0004](../../supabase/migrations/20261123000004_payment_reconciliation.sql#L196).
-
-| Kết quả | CSDL / phản hồi IPN hiện tại |
-|---|---|
-| `ok` | Thành công bình thường; `RspCode=00` |
-| `already_processed` | Lần thử đã success, không cấp kho lại; `RspCode=02` |
-| `gateway_pending` | Ghi mã giao dịch `01`, giữ trạng thái lần thử hiện có (bình thường là pending), xếp đối soát; `RspCode=00` |
-| `reversed_transaction` | Lần thử reversed, đơn cần xử lý tay, xếp đối soát; `RspCode=00` |
-| `gateway_declined` | Lần thử failed; `orders.payment_status` không tự chuyển failed; `RspCode=00` nghĩa là đã ghi nhận phản hồi |
-| `invalid_amount` / `amount_mismatch` | `RspCode=04`; không coi là đã thu thành công |
-| `unknown_txn_ref` | `RspCode=01` |
-| `paid_out_of_stock` | Ghi nhận khoản thu, đơn paid_out_of_stock/paid, cần xử lý tay; `RspCode=00` |
-| `paid_order_cancelled` | Ghi nhận paid nhưng giữ đơn cancelled; cần hoàn tiền, không mở lại đơn; `RspCode=00` |
-| `duplicate_payment_for_order` | Lần thử khác cũng đã thu tiền: lưu khoản thu và gắn cờ hoàn khoản trùng; không trừ kho lại |
-| `paid_coupon_unavailable` | Lượt giữ coupon không còn dùng được: ghi nhận đã thu, hủy đơn và yêu cầu xử lý hoàn tiền |
-
-Sai chữ ký hoặc terminal trả `97`. Nếu RPC lỗi hoặc trả kết quả chưa nhận diện, IPN trả `99` và thử xếp việc `ipn_failed` bằng một yêu cầu HTTP riêng. Nhờ vậy, rollback giao dịch xử lý IPN không xóa việc đối soát. `RspCode` xác nhận kết quả tiếp nhận IPN, trong khi `vnp_ResponseCode` và `vnp_TransactionStatus` mô tả kết quả do VNPay gửi. `RspCode=00` có thể xuất hiện cả khi giao dịch chưa thành công.
-
-## Hiển thị khi quay lại ứng dụng
-
-```mermaid
-sequenceDiagram
-    participant VP as VNPay
-    participant WV as WebView / Trình duyệt
-    participant Ret as vnpay-return
-    participant App as App Flutter
-    participant DB as PostgreSQL
-    VP-->>WV: Redirect về VNP_RETURN_URL với query kết quả
-    alt WebView trong app chặn đúng origin và path
-        WV->>App: Đóng WebView; không tin query để ghi paid
-        App->>DB: Đọc lại orders và lần thử payments mới nhất
-        DB-->>App: Trạng thái do IPN / QUERYDR lưu
-        App->>App: Hiển thị kết quả hoặc đang xác nhận
-    else URL được mở trong trình duyệt
-        WV->>Ret: GET Return URL
-        Ret->>Ret: Kiểm HMAC và terminal; đọc mã đơn an toàn
-        Ret-->>WV: HTML success / failed / pending, không ghi DB
-    end
-    Note over App,DB: Sau khi WebView đóng: polling 10 giây, tối đa 5 phút và có đọc lại
-```
-
-`vnpay-return` trả HTML và không gọi Supabase để ghi đơn. Trang báo thành công vẫn nhắc khách chờ xác nhận. WebView có thể chặn điều hướng trước khi tải endpoint Return. VNPay gửi IPN trực tiếp tới backend để xác nhận giao dịch. QUERYDR đã xác minh chữ ký cũng có thể gọi `confirm_payment` để khôi phục kết quả. Return, nút Back và thao tác đóng WebView chỉ ảnh hưởng màn hình, không mở khóa lần thử hay ghi nhận khoản thu.
-
-Ứng dụng đăng ký Realtime trước khi mở WebView, có giới hạn thời gian chờ và dùng polling hoặc tải lại đơn để nhận kết quả. Các migration chưa thêm bảng vào publication Realtime, nên phần triển khai cần cấu hình publication để sự kiện tới ứng dụng. [Đăng ký Realtime](../../lib/features/shop/screens/order_successful_screen/order_successful.dart#L66), [đọc lại trạng thái](../../lib/features/shop/screens/order_successful_screen/order_successful.dart#L127).
-
-## Đối soát QUERYDR và thanh toán lại
-
-Mỗi dòng trong `payment_reconciliations` là một việc đối soát theo `txn_ref`. Mỗi `txn_ref` có tối đa một việc chưa xử lý xong. `enqueue_reconciliation` dùng `ON CONFLICT DO NOTHING`, nên việc đã mở có thể giữ nguyên lý do ban đầu.
-
-| Khi nào xếp hàng | Lý do |
-|---|---|
-| IPN báo giao dịch chưa hoàn tất `01` | `gateway_pending` |
-| IPN/confirm_payment gặp giao dịch đảo `04` | `reversed` |
-| Xử lý IPN lỗi; hoặc worker quét lần thử pending quá 30 phút, chưa có dấu mở khóa và chưa có việc mở | `ipn_failed` |
-| Khách thử thanh toán lại nhưng còn lần thử pending chưa được phép cấp URL | `retry_requested`, qua `enqueue_retry_for_order` ở lượt HTTP riêng |
-
-```mermaid
-sequenceDiagram
-    actor K as Khách
-    participant Retry as retry-payment / payment-start
-    participant DB as PostgreSQL RPC
-    participant Worker as vnpay-reconcile / reconcile.ts
-    participant VP as VNPay QUERYDR
-    K->>Retry: POST order_id và JWT
-    Retry->>DB: Kiểm chủ đơn; create_payment_attempt
-    DB-->>Retry: PAYMENT_UNDER_RECONCILIATION nếu còn pending chưa được mở khóa
-    Retry->>DB: enqueue_retry_for_order ở giao dịch riêng
-    Retry->>Worker: reconcileOrder sau khi xác minh chủ đơn
-    Worker->>DB: claim_order_reconciliation
-    Note over Worker,DB: Worker vận hành dùng claim_reconciliations sau sweep và flag_exhausted
-    DB-->>Worker: Việc mở, query_attempts tăng; cooldown 5 phút, dưới 20 lượt
-    Worker->>VP: POST JSON querydr đã ký, TransactionDate từ payments.created_at
-    VP-->>Worker: Phản hồi QUERYDR đã ký
-    Worker->>Worker: Kiểm HMAC, TmnCode, TxnRef và Command=querydr
-    alt Chữ ký / định danh sai hoặc lỗi mạng
-        Worker-->>Retry: Giữ việc mở, không áp kết quả
-    else ResponseCode=00 và TransactionStatus=01
-        Worker->>DB: record_querydr_pending
-        DB->>DB: Lưu dấu gateway_risk_seen_at; xóa querydr_not_found_at
-        DB->>DB: Ghi 01 nếu payment còn pending; giữ việc mở
-        Worker-->>Retry: still_pending
-    else ResponseCode=91
-        Worker->>DB: mark_querydr_not_found
-        alt Chưa từng thấy 01/04, reason hợp lệ và payment còn pending
-            DB->>DB: Đặt querydr_not_found_at; đóng việc đối soát
-            DB-->>Worker: true
-            Worker-->>Retry: resolved_khong_tim_thay
-            Retry->>DB: Thử create_payment_attempt lại đúng một lần
-            DB->>DB: Kiểm cửa sổ còn mở; tiêu thụ dấu mở khóa
-            DB-->>Retry: Cùng txn_ref và created_at cũ
-            Retry-->>K: URL được ký lại nếu các guard đều cho phép
-        else Có tín hiệu rủi ro hoặc trạng thái không phù hợp
-            DB-->>Worker: false; giữ việc và khóa thanh toán lại
+    C->>App: Xác nhận báo giá và chọn VNPay
+    App->>Start: Gửi JWT và thông tin checkout
+    Start->>Start: Xác thực JWT và kiểm cấu hình VNPay
+    Start->>DB: Gọi place_order bằng JWT của khách
+    DB-->>Start: Đơn pending_payment và tổng tiền
+    Start->>DB: Kiểm chủ đơn rồi gọi create_payment_attempt bằng service_role
+    DB-->>Start: Trả txn_ref, amount_vnd và created_at
+    Start->>DB: Đọc lại trạng thái và expires_at của đơn
+    Start->>Start: Ký URL PAY bằng HMAC-SHA512
+    Start-->>App: Trả payment_url và thông tin đơn
+    App->>RT: Đăng ký kênh UPDATE trên bảng orders (chờ tối đa 5 giây)
+    Note over App,RT: Publication supabase_realtime trên production chưa có bảng nên kênh không phát sự kiện
+    App->>WV: Mở URL PAY
+    C->>WV: Nhập thông tin thanh toán
+    WV->>VP: Gửi yêu cầu thanh toán
+    VP->>B: Xử lý giao dịch
+    B-->>VP: Trả kết quả thanh toán
+    par Xác nhận từ máy chủ
+        VP->>IPN: Gửi GET IPN có chữ ký
+        IPN->>IPN: Kiểm chữ ký, vnp_TmnCode và mẫu vnp_TxnRef
+        IPN->>DB: Gọi confirm_payment bằng service_role
+        DB->>DB: Khóa orders rồi khóa payments
+        DB->>DB: Kiểm cặp mã 00/00 và số tiền khớp
+        DB->>DB: Ghi payments = success, chốt mã và cấp kho
+        DB->>DB: Chuyển orders sang confirmed, paid và ghi lịch sử
+        DB-->>IPN: Trả ok
+        IPN-->>VP: HTTP 200 với RspCode 00
+    and Điều hướng trình duyệt
+        VP-->>WV: Chuyển hướng về vnp_ReturnUrl
+        alt WebView khớp origin và path của vnp_ReturnUrl
+            WV-->>App: Chặn điều hướng và đóng WebView
+        else Mở trực tiếp Return URL ngoài WebView
+            VP->>Ret: Tải Return URL
+            Ret->>Ret: Kiểm chữ ký và vnp_TmnCode
+            Ret-->>C: Trả trang HTML thông báo
         end
-    else ResponseCode=00 và có kết quả giao dịch khác
-        Worker->>DB: confirm_payment với số tiền và trạng thái đã kiểm
-        DB-->>Worker: Kết quả nghiệp vụ
-        opt Nằm trong danh sách kết luận được
-            Worker->>DB: resolve_reconciliation
-        end
-    else QUERYDR trả mã lỗi khác
-        Worker-->>Retry: Giữ việc mở
     end
+    App->>DB: Đọc lại orders và payments khi đóng WebView (kèm polling mỗi 10 giây)
+    DB-->>App: Trạng thái đã lưu của đơn
+    App-->>C: Hiển thị xác nhận hoặc tiếp tục chờ
 ```
 
-`startVnpayAttempt` gọi lại chính nó tối đa một lần sau khi đối soát có kết luận. Khi chưa kết luận được, yêu cầu giữ lỗi 409. Nếu đối soát đã ghi `paid` hoặc đơn hết hạn hay bị hủy, RPC báo lý do tương ứng và dừng cấp URL. [Migration 0011](../../supabase/migrations/20261127000011_luu_tin_hieu_querydr.sql), [migration 0012](../../supabase/migrations/20261127000012_doi_soat_khi_thu_lai.sql), [reconcile.ts](../../supabase/functions/_shared/reconcile.ts), [payment-start.ts](../../supabase/functions/_shared/payment-start.ts).
+Hai nhánh IPN và Return chạy độc lập; `vnpay-return` chỉ trả trang HTML khi URL được mở trực tiếp ngoài WebView và không ghi cơ sở dữ liệu. Trước khi mở WebView, `OrderSuccessfulScreen` đăng ký kênh Supabase Realtime trên bảng `orders` (chờ xác nhận đăng ký tối đa 5 giây); màn chi tiết đơn `OrderItemDetailScreen` cũng đăng ký kênh trên `orders` và `order_status_history`. Tuy nhiên, theo truy vấn production ngày 11/12/2026, publication `supabase_realtime` chưa có bảng nào nên ứng dụng hiện không nhận được sự kiện Realtime; trạng thái được cập nhật nhờ đọc lại `orders` (và lần thử `payments` mới nhất nếu đơn còn `pending_payment`) ngay khi WebView đóng, kết hợp polling mỗi 10 giây trong tối đa 5 phút ở màn kết quả thanh toán và mỗi 15 giây ở màn chi tiết đơn. Xem [payment_gateway.dart](../../lib/utils/http/payments/payment_gateway.dart), [order_successful.dart](../../lib/features/shop/screens/order_successful_screen/order_successful.dart), [ordered_item_detail.dart](../../lib/features/shop/screens/orders/ordered_item_detail.dart/ordered_item_detail.dart) và [vnpay-return/index.ts](../../supabase/functions/vnpay-return/index.ts).
 
-QUERYDR có mã cho kết quả tra cứu và mã cho trạng thái giao dịch.
+## 5. Xử lý IPN
 
-| Trường / mã | Ý nghĩa và cách code xử lý |
+`RspCode` báo cách ShopFlow tiếp nhận IPN, còn `vnp_ResponseCode` và `vnp_TransactionStatus` báo kết quả giao dịch từ VNPay. Phản hồi IPN luôn trả JSON qua HTTP 200. Bảng dưới đây liệt kê đúng thứ tự kiểm tra của `vnpay-ipn` và hàm `confirm_payment`.
+
+| Tình huống | Kết quả RPC / `Message` | `RspCode` | Thay đổi trong PostgreSQL |
+|---|---|---|---|
+| Phương thức HTTP khác `GET` | `Unsupported method` | `99` | Edge dừng ngay trước khi đọc tham số truy vấn. |
+| Chữ ký sai hoặc sai `vnp_TmnCode` | `Invalid signature` | `97` | Edge dừng trước khi gọi RPC. |
+| Thiếu `vnp_TxnRef` hoặc sai mẫu `^VP\d{1,19}$` | `Order not found` | `01` | Edge dừng trước khi gọi RPC. |
+| Số tiền thiếu, không dương hoặc sai định dạng VNPay | `invalid_amount` | `04` | RPC trả về trước khi tìm lần thử. Edge chỉ quy đổi sang VND khi `vnp_Amount` gồm 1 đến 12 chữ số dương và chia hết cho 100. |
+| Mã hợp lệ nhưng không tìm thấy lần thử hoặc đơn | `unknown_txn_ref` | `01` | Không ghi dữ liệu. |
+| Lần thử đã `success`, nhận thêm cặp `00/00` với hai `vnp_TransactionNo` khác `NULL` và khác nhau | `duplicate_payment_for_order` | `00` | Bật `requires_manual_review = true` kèm mã giao dịch mới và số tiền callback trong `manual_review_reason`. Giữ nguyên bản ghi `payments` đã lưu. |
+| IPN lặp cho lần thử đã `success` (ngoài trường hợp thu lần hai ở trên) | `already_processed` | `02` | Không ghi lại khoản thu, kho hay lượt mã. |
+| `vnp_TransactionStatus = '01'` | `gateway_pending` | `00` | Lưu mã và dữ liệu phản hồi, giữ trạng thái lần thử, xếp việc `gateway_pending`. |
+| `vnp_TransactionStatus = '04'` | `reversed_transaction` | `00` | Chuyển lần thử sang `reversed`, lưu phản hồi, gắn cờ tra soát trên đơn và xếp việc `reversed`. |
+| Kết quả còn lại không phải cặp `00/00` | `gateway_declined` | `00` | Ghi lần thử `failed` và lưu phản hồi; giữ nguyên `orders.payment_status`. |
+| Kết quả `00/00` nhưng số tiền lệch tổng đơn hoặc số tiền lần thử | `amount_mismatch` | `04` | Ghi lần thử `failed` và lưu phản hồi. |
+| Cặp `00/00` đúng tiền nhưng đơn đang ở `cancelled` | `paid_order_cancelled` | `00` | Ghi lần thử `success` và đơn `paid`, giữ `status = 'cancelled'`, gắn cờ cần hoàn tiền. |
+| Cặp `00/00` đúng tiền nhưng đơn đã cấp kho hoặc đã `paid` từ một lần thử khác | `duplicate_payment_for_order` | `00` | Ghi lần thử mới `success`, giữ kho chỉ cấp một lần, gắn cờ cần hoàn tiền trên đơn. |
+| Cặp `00/00` đúng tiền nhưng không chốt được lượt mã giảm giá | `paid_coupon_unavailable` | `00` | Ghi lần thử `success`, nhả lượt giữ mã, chuyển đơn sang `cancelled` / `paid`, ghi lịch sử và gắn cờ cần hoàn tiền. |
+| Cặp `00/00` đúng tiền, chốt được mã nhưng thiếu tồn kho | `paid_out_of_stock` | `00` | Ghi lần thử `success`, chuyển đơn sang `paid_out_of_stock` / `paid`, ghi lịch sử và gắn cờ chờ cấp hàng hoặc hoàn tiền. |
+| Cặp `00/00` đúng tiền, chốt được mã và cấp đủ kho | `ok` | `00` | Ghi `payments.status = 'success'` kèm `paid_at`, chốt mã, trừ kho (`stock_allocated = true`), cập nhật `orders` sang `confirmed` / `paid` và ghi lịch sử. |
+| RPC báo lỗi hoặc trả mã kết quả Edge không nhận diện | `Processing error` | `99` | Khi đã đọc được `vnp_TxnRef`, Edge thử gọi `enqueue_reconciliation(..., 'ipn_failed')` ở giao dịch riêng. |
+
+Nhánh kiểm lần thử đã `success` đứng trước bước so khớp số tiền với đơn; nhờ vậy nếu cùng `txn_ref` phát sinh khoản thu thứ hai với `vnp_TransactionNo` khác, hàm ghi lại đúng số tiền callback vào lý do tra soát và giữ nguyên bản ghi khoản thu đầu. Xem [vnpay-ipn/index.ts](../../supabase/functions/vnpay-ipn/index.ts), [ipn-results.ts](../../supabase/functions/_shared/ipn-results.ts) và [20261211000030_sua_sau_review.sql](../../supabase/migrations/20261211000030_sua_sau_review.sql).
+
+## 6. Ký và kiểm chữ ký HMAC-SHA512
+
+- URL PAY dùng `vnp_Version = 2.1.0`, `vnp_Command = pay` và `vnp_CurrCode = VND`. Các trường còn lại là `vnp_TmnCode`, `vnp_Amount`, `vnp_TxnRef`, `vnp_OrderInfo`, `vnp_OrderType`, `vnp_Locale`, `vnp_ReturnUrl`, `vnp_IpAddr`, `vnp_CreateDate` và `vnp_ExpireDate`. Số tiền lấy từ DB và nhân 100 cho VNPay. Hai mốc thời gian lấy từ `payments.created_at` và `orders.expires_at`, định dạng theo UTC+7.
+- Với PAY, IPN và Return, hàm lấy các trường bắt đầu bằng `vnp_`, loại `vnp_SecureHash` và `vnp_SecureHashType`, sắp tên trường tăng dần rồi mã hóa cả tên và giá trị theo form URL. Dấu cách thành `+`. Các cặp `key=value` nối bằng `&`. Edge ký bằng HMAC-SHA512, biểu diễn chữ ký bằng 128 ký tự hex và so sánh đủ 64 byte khi xác minh. Callback có tên trường `vnp_` lặp bị từ chối.
+- QUERYDR ký chuỗi giá trị nối bằng `|` theo đúng thứ tự cố định trong `queryDrRequestOrder` và `queryDrResponseOrder`, dùng chuỗi rỗng cho trường thiếu. `vnp_TransactionDate` lấy từ `payments.created_at` để khớp ngày giờ tạo PAY. Sau khi kiểm chữ ký phản hồi, Edge còn đối chiếu `vnp_TmnCode`, `vnp_TxnRef` và `vnp_Command = querydr`.
+- Edge đọc khóa ký từ `VNP_HASH_SECRET`. App nhận URL PAY đã ký và dùng JWT của khách để gọi backend. [vnpay.ts](../../supabase/functions/_shared/vnpay.ts), [payment-start.ts](../../supabase/functions/_shared/payment-start.ts), [reconcile.ts](../../supabase/functions/_shared/reconcile.ts)
+
+## 7. Đối soát QUERYDR và thanh toán lại
+
+`payment_reconciliations` giữ tối đa một việc mở cho mỗi `txn_ref`. Nguồn xếp việc gồm IPN chưa hoàn tất (`gateway_pending`), giao dịch đảo (`reversed`), lỗi ghi IPN hoặc lần thử treo quá 30 phút đủ điều kiện quét (`ipn_failed`), và yêu cầu thanh toán lại (`retry_requested`). Lịch `shopflow-vnpay-reconcile` chạy 5 phút một lần, gọi Edge qua `pg_net` với `reconcile_secret` đọc từ Vault. Worker quét lần thử quá hạn, gắn cờ tra soát cho việc đã chạm ngưỡng 20 lượt hỏi, rồi nhận việc bằng `for update skip locked` với khoảng giãn cách tối thiểu 5 phút giữa hai lần hỏi cùng một `txn_ref`. Xem [20261123000004_payment_reconciliation.sql](../../supabase/migrations/20261123000004_payment_reconciliation.sql), [20261124000006_fix_unlock_guard.sql](../../supabase/migrations/20261124000006_fix_unlock_guard.sql), [20261130000016_don_cum_cron.sql](../../supabase/migrations/20261130000016_don_cum_cron.sql) và [vnpay-reconcile/index.ts](../../supabase/functions/vnpay-reconcile/index.ts).
+
+Khi khách bấm thanh toán lại từ màn kết quả hoặc màn chi tiết đơn, `retry-payment` kiểm tra quyền chủ đơn. Nếu `create_payment_attempt` trả `PAYMENT_UNDER_RECONCILIATION`, Edge gọi `enqueue_retry_for_order` ở giao dịch riêng rồi gọi `reconcileOrder` (qua `claim_order_reconciliation`, tuân thủ cùng điều kiện dưới 20 lượt và cách lần hỏi trước ít nhất 5 phút). Nếu QUERYDR trả kết luận đóng được việc hoặc SQL cho phép mở khóa, Edge gọi lại `create_payment_attempt` đúng một lần trong cùng yêu cầu để cấp URL hoặc trả lỗi trạng thái đơn tương ứng; đơn đã trả tiền, đã hủy, hết hạn hoặc còn đang chờ đối soát sẽ không được cấp URL mới. Xem [retry-payment/index.ts](../../supabase/functions/retry-payment/index.ts), [payment-start.ts](../../supabase/functions/_shared/payment-start.ts), [order_payment_retry.dart](../../lib/features/shop/screens/orders/widgets/order_payment_retry.dart) và [20261127000012_doi_soat_khi_thu_lai.sql](../../supabase/migrations/20261127000012_doi_soat_khi_thu_lai.sql).
+
+| Phản hồi QUERYDR | Cách xử lý |
 |---|---|
-| `vnp_ResponseCode=00` | Câu hỏi QUERYDR được xử lý; còn phải đọc TransactionStatus |
-| `vnp_TransactionStatus=00` | Giao dịch thành công; vẫn kiểm tiền khớp ở confirm_payment |
-| `vnp_TransactionStatus=01` | Giao dịch chưa hoàn tất; phải ghi nhận bằng record_querydr_pending, không đóng việc |
-| `vnp_TransactionStatus=04` | Giao dịch đảo, cần đối soát/xử lý tay; payment reversed; không tự đóng việc |
-| `vnp_ResponseCode=91` | Không tìm thấy giao dịch được hỏi; không chứng minh chưa từng trừ tiền |
-| `vnp_ResponseCode=94` hoặc lỗi khác | Chưa kết luận; giữ hàng đợi, không mở lại payment |
+| `vnp_ResponseCode = '00'`, trạng thái `01` | `record_querydr_pending` lưu `gateway_risk_seen_at`, xóa dấu mở khóa và giữ việc đối soát. |
+| `vnp_ResponseCode = '00'`, kết quả khác `01` có dữ liệu hợp lệ | Gọi `confirm_payment`. Kết quả thuộc `ketLuanDuocDoiSoat` đóng việc. Giao dịch đảo hoặc sai tiền tiếp tục chờ xử lý. |
+| `vnp_ResponseCode = '91'` | `mark_querydr_not_found` có thể mở khóa lần thử `pending` nếu việc có lý do `retry_requested` hoặc `ipn_failed` và lần thử chưa từng có dấu hiệu `01` hoặc `04`. |
+| Mã khác, chữ ký sai hoặc định danh phản hồi lệch | Giữ việc để xử lý sau. |
 
-Nếu QUERYDR trả `01` mà hàm chỉ báo `still_pending`, việc đối soát có thể vẫn mang lý do `retry_requested`. Lần tra cứu sau trả `91` có thể dẫn đến cấp lại URL dù trước đó đã thấy giao dịch. Migration 0011 thêm `payments.gateway_risk_seen_at`, điền dấu hiệu từ dữ liệu cũ và dùng trigger `preserve_gateway_risk` để giữ dấu hiệu qua các lần UPDATE. `record_querydr_pending` kiểm cặp `00/01`, khóa đơn trước và lưu dấu hiệu cả khi callback cuối đến đồng thời. Hàm giữ nguyên trạng thái lần thử đã có kết luận và xóa `querydr_not_found_at` cũ.
-
-Ở migration 0011, `mark_querydr_not_found` chỉ mở khóa khi có việc đối soát chưa đóng với lý do `ipn_failed` hoặc `retry_requested`, lần thử còn `pending`, `gateway_risk_seen_at` chưa có và `transaction_status` khác `01` và `04`. Nếu từng thấy `01` hoặc `04`, mã `91` không mở khóa được dù mã trạng thái lưu hiện tại đã đổi. Hàm khóa lần lượt đơn, lần thử và việc đối soát để đồng bộ với `confirm_payment`.
-
-`querydr_not_found_at` cho cấp lại một URL với cùng lần thử và cùng `txn_ref`, rồi bị xóa. Nếu lần thử trước đã `failed`, RPC có thể tạo lần thử mới khi không còn việc đối soát mở hoặc trạng thái `reversed` chặn. Hạn coupon giữ nguyên khi cấp lại URL. Từ migration 0006, `sweep_stale_payments` và `enqueue_retry_for_order` bỏ qua lần thử đã có dấu mở khóa để tránh khóa lại ngay.
+Dấu mở khóa `querydr_not_found_at` được xóa ngay khi cấp lại URL trên cùng `txn_ref` và `created_at`. Nếu lần thử trước đã `failed`, hệ thống tạo bản ghi `payments` mới với `txn_ref` mới khi đơn còn hạn, không có việc đối soát mở và chưa có lần thử `reversed`. Xem [20261124000005_fix_retry_enqueue.sql](../../supabase/migrations/20261124000005_fix_retry_enqueue.sql), [20261127000011_luu_tin_hieu_querydr.sql](../../supabase/migrations/20261127000011_luu_tin_hieu_querydr.sql) và [reconcile.ts](../../supabase/functions/_shared/reconcile.ts).
 
 ### Khi QUERYDR không phản hồi
 
-Từ Supabase Edge, lệnh QUERYDR tới VNPay sandbox thường hết giờ. Nếu chỉ dựa vào mã 91, khách bấm Back giữa trang VNPay sẽ bị khoá thanh toán lại tới khi đơn hết hạn. Migration 0029 thêm `mark_querydr_unreachable(p_order_id)` (chỉ `service_role` gọi được):
+`reconcileOrder` chỉ đánh dấu `unreachable` khi chính lượt gọi HTTP tới VNPay lỗi mạng, quá hạn chờ 8 giây, trả mã HTTP không thành công hoặc không trả về một JSON object; các trường hợp sai chữ ký, giao dịch đang chờ hay lỗi ghi cơ sở dữ liệu đi theo nhánh riêng và không mở khóa.
 
-- `reconcileOrder` trả `{ resolved, unreachable }`. `unreachable` chỉ đúng khi chính lượt gọi VNPay lỗi (hết giờ, lỗi mạng, HTTP lỗi, thân rỗng). Phản hồi có chữ ký báo "đang chờ" hoặc lỗi ghi DB không bao giờ được tính là unreachable.
-- Hàm chỉ mở khoá khi đơn còn `pending_payment`, chưa bị gắn cờ tra soát, lần thử còn `pending`, việc đối soát sinh từ `retry_requested` và lần thử chưa nhận tín hiệu nào từ cổng (`response_code`, `transaction_status`, `gateway_risk_seen_at` đều trống). Mỗi `txn_ref` mở khoá tối đa 3 lần (migration 0030).
-- Mở khoá xong, `create_payment_attempt` ký lại URL trên chính `txn_ref` cũ. VNPay sandbox chấp nhận URL ký lại này, nên khách vẫn có thể trả hai lần. Khi đó IPN thứ hai mang mã giao dịch VNPay khác; `confirm_payment` (bản 0030) gắn cờ "Thu tiền lần thứ hai cùng mã ..." để admin hoàn tiền ở màn Cần tra soát.
+`mark_querydr_unreachable` chỉ mở khóa khi đơn còn hạn ở `pending_payment`, chưa `paid`, chưa bật `requires_manual_review` và có việc đối soát mở với lý do `retry_requested`. Lần thử `pending` phải chưa có `response_code`, `transaction_status`, `gateway_risk_seen_at` hay `querydr_not_found_at`, đồng thời đơn chưa có lần thử nào `success` hoặc `reversed`. RPC đóng việc với `resolution = 'querydr_khong_phan_hoi'` và giới hạn tối đa 3 lần mở khóa dạng này cho mỗi `txn_ref`; URL cấp lại vẫn dùng `txn_ref` đó.
 
-`vnpay-reconcile` nhận POST có secret vận hành trong header, do backend giữ. Worker quét lần thử cũ, gắn cờ việc hết 20 lượt và nhận việc bằng `FOR UPDATE SKIP LOCKED`, cách nhau ít nhất 5 phút. Worker chỉ đóng những việc có kết quả thuộc `ketLuanDuocDoiSoat`. `gateway_pending`, `reversed_transaction`, sai tiền và lỗi hệ thống vẫn chờ xử lý. Job `shopflow-vnpay-reconcile` chạy `*/5 * * * *`, gửi POST qua `pg_net` và đọc secret từ Vault khi chạy để tránh lưu giá trị trong `cron.job.command`. Ngày 08/12/2026, `cron.job` trên production có job này. Luồng thanh toán lại cũng có thể hỏi QUERYDR sau khi kiểm quyền chủ đơn. [Migration 0016](../../supabase/migrations/20261130000016_don_cum_cron.sql).
+Nếu về sau cùng `txn_ref` nhận thêm khoản thu thứ hai hoặc đơn phát sinh cờ tra soát, đơn sẽ hiện ở màn Cần tra soát (mở từ ô "Cần tra soát" trên tab Tổng quan của admin). Sau khi hoàn tiền hoặc đối soát thủ công bên ngoài ứng dụng, admin nhập ghi chú tối thiểu 5 ký tự qua `admin_resolve_review` để đóng các việc đối soát đang mở (`resolution = 'admin_xu_ly'`), tắt `requires_manual_review` và lưu biên bản vào `order_status_history`. Xem [reconcile.ts](../../supabase/functions/_shared/reconcile.ts), [admin_review.dart](../../lib/features/admin/admin_review.dart), [20261211000030_sua_sau_review.sql](../../supabase/migrations/20261211000030_sua_sau_review.sql) và [20261211000031_admin_ma_giam_gia_va_tra_soat.sql](../../supabase/migrations/20261211000031_admin_ma_giam_gia_va_tra_soat.sql).
 
-## Vòng đời đơn hàng
+## 8. Vòng đời đơn, lần thử và lượt mã
 
-```mermaid
-stateDiagram-v2
-    [*] --> pending_payment: Khách gọi place_order
-    pending_payment --> confirmed: IPN hoặc QUERYDR xác nhận và cấp kho
-    pending_payment --> confirmed: Admin gọi confirm_cod_order
-    pending_payment --> paid_out_of_stock: Đã thu VNPay nhưng thiếu kho
-    pending_payment --> cancelled: Cron hết hạn hoặc admin hủy
-    pending_payment --> cancelled: Đã thu nhưng coupon không còn dùng được
-    confirmed --> packing: Admin advance_order_status
-    packing --> shipping: Admin advance_order_status
-    shipping --> delivered: Admin; COD đồng thời ghi paid
-    delivered --> completed: Admin advance_order_status
-    confirmed --> cancelled: Admin; hoàn kho và đánh dấu hoàn tiền nếu đã thu
-    packing --> cancelled: Admin; hoàn kho và đánh dấu hoàn tiền nếu đã thu
-    paid_out_of_stock --> confirmed: Admin retry_stock và cấp kho thành công
-    paid_out_of_stock --> cancelled: Admin request_refund
-    cancelled --> cancelled: Khoản thu đến muộn; giữ hủy và đánh dấu hoàn tiền
-    completed --> [*]
-```
-
-`paid` thuộc `orders.payment_status`. Nếu có khoản thu đến muộn, đơn giữ `cancelled` và ghi `payment_status=paid`, `requires_manual_review=true`. `customer_cancel_order` (0022) cho phép khách hủy đơn `pending_payment` còn `unpaid` hoặc đơn COD `confirmed` còn `unpaid`. Hàm trả `PAYMENT_UNDER_REVIEW` khi đơn đang cần xử lý, đã có payment `success` hay `reversed`, hoặc còn việc đối soát mở. Trạng thái `completed` cần thao tác quản trị. `resolve_paid_out_of_stock(..., 'request_refund')` đánh dấu chờ hoàn tiền, hiện chưa gọi API hoàn tiền.
-
-## Vòng đời lần thử thanh toán
+### Trạng thái đơn
 
 ```mermaid
 stateDiagram-v2
-    [*] --> pending: create_payment_attempt
-    pending --> pending: Ghi 01 và chờ đối soát
-    pending --> pending: 91 đủ điều kiện cho cấp lại URL một lần
-    pending --> failed: Cổng từ chối hoặc số tiền lệch trong confirm_payment
-    pending --> reversed: Nhận trạng thái 04
-    pending --> success: Nhận 00/00 và số tiền khớp
-    reversed --> reversed: Đối soát chưa kết luận
-    reversed --> failed: Nhận kết quả từ chối cuối hoặc lệch tiền
-    reversed --> success: Kết quả 00/00 đến muộn và tiền khớp
-    failed --> reversed: Callback 04 đến sau
-    failed --> success: Kết quả 00/00 đến muộn và tiền khớp
-    success --> success: already_processed; không cấp kho lại
-    state "cancelled" as cancelled
-    note right of cancelled
-        Enum có cancelled nhưng chưa có nhánh RPC hiện tại gán trạng thái này.
-    end note
+    [*] --> pending_payment : Khách đặt đơn
+    pending_payment --> confirmed : Admin xác nhận COD hoặc backend xác nhận VNPay
+    pending_payment --> paid_out_of_stock : Đã thu VNPay nhưng thiếu hàng
+    pending_payment --> cancelled : Hết hạn hoặc hủy hoặc lượt mã hết hiệu lực sau khi thu
+    confirmed --> packing : Admin chuyển đang đóng gói
+    packing --> shipping : Admin chuyển đang giao
+    shipping --> delivered : Admin xác nhận đã giao và ghi paid cho COD
+    delivered --> completed : Admin hoàn tất
+    confirmed --> cancelled : Admin hoặc khách đủ điều kiện
+    packing --> cancelled : Admin hủy
+    paid_out_of_stock --> confirmed : Admin cấp lại được hàng
+    paid_out_of_stock --> cancelled : Admin đánh dấu chờ hoàn tiền
+    cancelled --> cancelled : Thu VNPay đến muộn và gắn cờ hoàn tiền
 ```
 
-Các trạng thái trên thuộc `payments.status` và dùng enum `payment_attempt_status`. `confirm_payment` giữ nguyên lần thử đã `success`. Khi nhận mã `01`, hàm ghi mã và xếp đối soát, đồng thời giữ nguyên trạng thái của lần thử đã `failed` hoặc `reversed`. Callback có thể đến sai thứ tự.
+Khách chỉ hủy được đơn của mình khi đang `pending_payment` / `unpaid` hoặc là đơn COD `confirmed` / `unpaid`. Với đơn VNPay, cờ `requires_manual_review`, việc đối soát đang mở hoặc lần thử `success` / `reversed` đều chặn hủy từ phía khách (`PAYMENT_UNDER_REVIEW`). Nhánh hủy hoàn lại tồn kho nếu đơn đã được cấp kho. Xem [20261123000001_init_shopflow_vn.sql](../../supabase/migrations/20261123000001_init_shopflow_vn.sql) và [20261210000022_khach_huy_don.sql](../../supabase/migrations/20261210000022_khach_huy_don.sql).
 
-`orders.payment_status` dùng enum `payment_status_t`.
+### Trạng thái lần thử VNPay
 
 ```mermaid
 stateDiagram-v2
-    [*] --> unpaid: place_order
-    unpaid --> paid: VNPay đã xác nhận hoặc admin giao COD thành công
-    state "failed" as failed
-    state "refunded" as refunded
-    note right of failed
-        Có trong enum; RPC hiện tại không gán failed cho đơn khi payment bị từ chối.
-    end note
-    note right of refunded
-        Có trong enum; chưa có luồng API hoàn tiền tự động trong code được đọc.
-    end note
+    [*] --> pending : Tạo lần thử
+    pending --> pending : Giao dịch 01 hoặc cấp lại URL cùng mã
+    pending --> failed : Bị từ chối hoặc sai tiền
+    pending --> reversed : Giao dịch 04
+    pending --> success : Kết quả 00 và 00 đúng tiền
+    failed --> reversed : Kết quả tiếp theo là 04
+    failed --> success : Kết quả đến sau xác nhận đúng tiền
+    reversed --> failed : Kết quả tiếp theo bị từ chối hoặc sai tiền
+    reversed --> success : Kết quả đến sau xác nhận đúng tiền
+    success --> success : IPN lặp hoặc gắn cờ thu lần hai cùng mã
 ```
 
-## Bảo mật chữ ký
+Khi tạo lần thử mới sau một lần `failed`, PostgreSQL chèn dòng `pending` với `txn_ref` mới. Enum `payment_attempt_status` có giá trị `cancelled`, còn các RPC hủy đơn chỉ cập nhật trạng thái trên bảng `orders`. Xem [20261124000005_fix_retry_enqueue.sql](../../supabase/migrations/20261124000005_fix_retry_enqueue.sql) và [20261211000030_sua_sau_review.sql](../../supabase/migrations/20261211000030_sua_sau_review.sql).
 
-HMAC-SHA512 dùng khóa bí mật chung để xác thực bên gửi và phát hiện thông điệp bị sửa. Nội dung thông điệp vẫn đọc được. Code dùng HMAC với SHA-512 qua Web Crypto để tạo chữ ký hex 128 ký tự. Khi xác minh, hàm so sánh đủ 64 byte.
+### Hết hạn đơn và trả lượt mã
 
-Với URL PAY và callback IPN/Return, `signingQuery` lấy các trường `vnp_`, bỏ `vnp_SecureHash` và `vnp_SecureHashType`, sắp tên A–Z, mã hóa tên và giá trị theo form URL rồi nối các cặp `key=value` bằng `&`. Dấu cách được mã hóa thành `+` thay cho `%20`. Các ký tự đặc biệt cũng dùng cùng quy tắc khi tạo URL và khi xác minh. Callback có trường `vnp_` trùng tên bị từ chối. Backend ký URL theo số tiền trong DB. IPN kiểm terminal và định dạng `txn_ref` trước khi gọi RPC.
+Hạn ban đầu là 30 phút cho đơn VNPay và 24 giờ cho đơn COD chờ xác nhận. Nếu đơn có áp mã giảm giá, `expires_at` lấy mốc sớm nhất giữa hạn ban đầu và `ends_at` của các mã, đồng thời lưu chung ở `coupon_hold_until`. Tạo lần thử VNPay mới có thể đặt lại hạn 30 phút cho đơn không dùng mã và đang còn trong cửa sổ thanh toán; cấp lại URL trên cùng lần thử giữ nguyên hạn cũ.
 
-QUERYDR nối giá trị bằng `|` theo thứ tự cố định trong `queryDrRequestOrder` và `queryDrResponseOrder`. Các giá trị giữ nguyên khi ký và trường thiếu dùng chuỗi rỗng. Trong phản hồi, `vnp_OrderInfo` đứng sau `vnp_TransactionStatus`. Sau khi kiểm HMAC, backend đối chiếu `vnp_TxnRef`, `vnp_TmnCode` và `vnp_Command` để áp kết quả đúng giao dịch. `vnp_TransactionDate` lấy từ `payments.created_at`, trùng `vnp_CreateDate` của PAY theo UTC+7.
+Mỗi phút, job `shopflow-cancel-expired-orders` gọi `cancel_expired_orders()` để khóa (`for update skip locked`) và hủy các đơn `pending_payment` / `unpaid` đã quá `expires_at`, ghi lịch sử và gọi `release_coupon_hold`. Hàm đánh dấu nhả cả hai mã trên đơn nếu có, và giảm `used_count` đúng một lần khi hủy đơn đã chốt lượt. Khoản thu VNPay được xác minh sau khi đơn đã hủy vẫn được ghi nhận để admin xử lý hoàn tiền. Xem [20261130000016_don_cum_cron.sql](../../supabase/migrations/20261130000016_don_cum_cron.sql), [20261211000029_hai_ma_va_thanh_toan_lai.sql](../../supabase/migrations/20261211000029_hai_ma_va_thanh_toan_lai.sql) và [20261211000030_sua_sau_review.sql](../../supabase/migrations/20261211000030_sua_sau_review.sql).
 
-Backend đọc `vnp_HashSecret` từ biến môi trường `VNP_HASH_SECRET` của Edge Function và giữ khóa service_role cùng secret vận hành. Ứng dụng chỉ nhận URL đã ký. Migration 0002 xóa bảng `payment_credentials` cũ và các bảng cấu hình `public` hiện không có cột khóa VNPay.
+## 9. Bằng chứng VNPay sandbox
 
-## Hết hạn đơn
+| Dữ kiện | Giá trị |
+|---|---|
+| Mã đơn | `DH26112900006` |
+| Số tiền | 229.000 VND |
+| Ngân hàng | NCB |
+| `txn_ref` | `VP6` |
+| Mã giao dịch VNPay | `15752868` |
+| Thời điểm ghi nhận thu tiền | 11:11:39 UTC ngày 29/11/2026, tức 18:11:39 giờ Việt Nam |
+| Trạng thái | IPN chuyển đơn sang `confirmed`. Admin chuyển qua `packing`, `shipping`, `delivered` rồi `completed`. |
 
-Migration 0010 cài `pg_cron`, thay lịch cùng tên nếu đã có và tạo job `huy_don_het_han`. Job chạy `select public.cancel_expired_orders();` mỗi phút với biểu thức `* * * * *` bằng role DB cài migration. [Migration 0010](../../supabase/migrations/20261127000010_lich_huy_don_het_han.sql).
+Đây là giao dịch VNPay sandbox ghi trong dữ liệu đơn của dự án. Các mốc chuyển trạng thái có trong phần quản lý đơn của [Use case](USE_CASE.md#5-quản-lý-trạng-thái-đơn).
 
-Ngày 29–30/11/2026, `cron.job` trên production có hai job cùng gọi `select public.cancel_expired_orders();` mỗi phút. Migration 0016 bỏ `huy_don_het_han` và giữ `shopflow-cancel-expired-orders`. Ngày 08/12/2026, hai lịch còn lại là `shopflow-cancel-expired-orders` (`* * * * *`) và `shopflow-vnpay-reconcile` (`*/5 * * * *`). [Migration 0016](../../supabase/migrations/20261130000016_don_cum_cron.sql).
+## 10. Cách tự thử VNPay sandbox
 
-`cancel_expired_orders()` chọn đơn `pending_payment` với `payment_status='unpaid'` và `expires_at <= clock_timestamp()`. Hàm khóa bằng `FOR UPDATE SKIP LOCKED`, chuyển đơn sang `cancelled`, ghi lịch sử và trả lượt coupon. Việc đối soát đang mở vẫn được giữ để xử lý khoản thu có thể đến sau.
-
-Đơn VNPay có hạn ban đầu 30 phút, còn COD chờ admin tối đa 24 giờ. Nếu có coupon, hạn đơn là mốc sớm hơn giữa hạn ban đầu và `coupons.ends_at`. Khi tạo lần thử VNPay mới, `create_payment_attempt` có thể đặt lại `expires_at` thành 30 phút tính từ lúc tạo nếu đơn không có coupon. Với đơn có coupon, hạn vẫn là `coupon_hold_until`. Nếu mã `91` cho phép cấp lại URL của lần thử `pending`, hàm dùng lại `created_at` và giữ nguyên hạn.
-
-Đồng hồ đếm ngược hiển thị thời gian còn lại và dùng mốc đó để bật hoặc tắt nút. Cron và RPC phía server xử lý việc hủy, nên có thể trễ do chu kỳ một phút, khóa hoặc sự cố dịch vụ. Nếu IPN hoặc QUERYDR xác nhận đã thu tiền sau khi hủy, hệ thống ghi nhận khoản thu và gắn cờ hoàn tiền. [payment_expiry_countdown.dart](../../lib/utils/http/payments/payment_expiry_countdown.dart).
+1. Đăng nhập bằng tài khoản khách. Thêm sản phẩm, tích chọn dòng cần mua và chọn địa chỉ có phí giao hàng.
+2. Mở checkout, kiểm tra tổng tiền và chọn VNPay. Backend cho phép VNPay khi tổng từ 5.000 đến 9.999.999.999 VND.
+3. Trong WebView, dùng thẻ test NCB do VNPay công bố trong tài liệu sandbox và làm theo hướng dẫn xác thực trên cổng.
+4. Khi quay lại app, đơn chuyển sang `confirmed` và hiển thị đã thanh toán sau khi backend nhận IPN (cập nhật qua lần đọc lại khi đóng WebView hoặc các lượt polling 10 giây tiếp theo).
+5. Đăng nhập tài khoản admin, vào tab Đơn hàng để kiểm tra đơn vừa đặt rồi chuyển lần lượt qua Đang đóng gói (`packing`), Đang giao (`shipping`), Đã giao (`delivered`) và Hoàn tất (`completed`). Xem [checkout.dart](../../lib/features/shop/screens/checkout/checkout.dart), [order_successful.dart](../../lib/features/shop/screens/order_successful_screen/order_successful.dart), [admin_shell.dart](../../lib/features/admin/admin_shell.dart) và [admin_orders.dart](../../lib/features/shop/screens/orders/admin_orders.dart).
